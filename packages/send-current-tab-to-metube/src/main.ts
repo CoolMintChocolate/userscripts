@@ -1,6 +1,6 @@
 import { GM, GM_registerMenuCommand } from "$";
 
-GM_registerMenuCommand("Send to MeTube", makeAsyncRequest);
+GM_registerMenuCommand("Send to MeTube", sendToMeTube);
 GM_registerMenuCommand("Configure MeTube", () => GM_config.open());
 
 GM_config.init({
@@ -64,6 +64,15 @@ async function resolveTargetUrl(): Promise<string | null> {
     return resolveOnlyHavenUrl();
   }
   return document.location.href;
+}
+
+function sendToMeTube() {
+  makeAsyncRequest().catch((error) => {
+    console.error(error);
+    const reason =
+      error instanceof Error ? error.message : JSON.stringify(error);
+    GM.notification(`Failed to send to MeTube: ${reason}`);
+  });
 }
 
 async function makeAsyncRequest() {
@@ -163,7 +172,7 @@ function createFloatingUploadButton() {
   });
 
   // Add click handler
-  button.addEventListener("click", makeAsyncRequest);
+  button.addEventListener("click", sendToMeTube);
 
   // Append to body
   document.body.appendChild(button);
