@@ -25,7 +25,8 @@ function resolveTargetUrl(): string {
     if (!ONLYHAVEN_POST_PATH.test(document.location.pathname)) {
       throw new Error("Not an OnlyHaven post page");
     }
-    return `${document.location.origin}${document.location.pathname}`;
+    const path = document.location.pathname.replace(/\/$/, "");
+    return `${document.location.origin}${path}`;
   }
   return document.location.href;
 }
