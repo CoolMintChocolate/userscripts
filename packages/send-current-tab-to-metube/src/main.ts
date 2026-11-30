@@ -26,10 +26,74 @@ interface OnlyHavenAttachment {
   originalFilename: string;
 }
 
+interface OnlyHavenPost {
+  title?: string | null;
+  caption?: string | null;
+  attachments?: OnlyHavenAttachment[];
+  creator?: { name?: string; displayName?: string };
+}
+
+interface MeTubeTarget {
+  url: string;
+  customNamePrefix?: string;
+}
+
+// MeTube puts the prefix in the yt-dlp output template unescaped, so drop
+// path separators, template markers and control characters. The byte cap
+// keeps "<prefix>.original_<id>_NA.mp4" within a file name for CJK text.
+const MAX_PREFIX_CHARS = 80;
+const MAX_PREFIX_BYTES = 150;
+
+function toNamePrefix(text: string): string {
+  const cleaned = text
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
+    .replace(/[/\\%\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s.]+/, "")
+    .trimEnd();
+  const encoder = new TextEncoder();
+  const chars = Array.from(cleaned);
+  if (
+    chars.length <= MAX_PREFIX_CHARS &&
+    encoder.encode(cleaned).length <= MAX_PREFIX_BYTES
+  ) {
+    return cleaned;
+  }
+  const ellipsis = "…";
+  let bytes = encoder.encode(ellipsis).length;
+  let cut = "";
+  for (const char of chars.slice(0, MAX_PREFIX_CHARS - 1)) {
+    bytes += encoder.encode(char).length;
+    if (bytes > MAX_PREFIX_BYTES) {
+      break;
+    }
+    cut += char;
+  }
+  return `${cut.trimEnd()}${ellipsis}`;
+}
+
+function onlyHavenNamePrefix(
+  post: OnlyHavenPost,
+  video: OnlyHavenAttachment,
+): string {
+  const creator = post.creator?.displayName || post.creator?.name || "";
+  const captionLine = (post.caption ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .find(Boolean);
+  const description =
+    post.title?.trim() ||
+    captionLine ||
+    video.originalFilename.replace(/\.[^.]+$/, "");
+  return toNamePrefix([creator, description].filter(Boolean).join(" - "));
+}
+
 // OnlyHaven serves the file name only through Content-Disposition, which
 // yt-dlp ignores. The post URL goes in the fragment (never sent to the CDN)
 // so the post-download hook can rename the file and tag the Stash scene.
-async function resolveOnlyHavenUrl(): Promise<string | null> {
+// yt-dlp titles every download "original" after the CDN path, so a prefix
+// gives MeTube's queue something readable.
+async function resolveOnlyHavenTarget(): Promise<MeTubeTarget | null> {
   const match = ONLYHAVEN_POST_PATH.exec(document.location.pathname);
   if (!match) {
     throw new Error("Not an OnlyHaven post page");
@@ -41,9 +105,7 @@ async function resolveOnlyHavenUrl(): Promise<string | null> {
   if (!response.ok) {
     throw new Error(`OnlyHaven API returned ${response.status}`);
   }
-  const post = (await response.json()) as {
-    attachments?: OnlyHavenAttachment[];
-  };
+  const post = (await response.json()) as OnlyHavenPost;
   const video = (post.attachments ?? [])
     .filter((attachment) => attachment.kind === "video")
     .reduce<OnlyHavenAttachment | null>(
@@ -56,14 +118,17 @@ async function resolveOnlyHavenUrl(): Promise<string | null> {
   }
   const disposition = `attachment; filename="${video.originalFilename}"`;
   const postUrl = `${document.location.origin}/creators/${service}/${creatorId}/${kind}/${postId}`;
-  return `https://cdn.cum.st/media/${video.storageKey}/original.mp4?response-content-disposition=${encodeURIComponent(disposition)}#${postUrl}`;
+  return {
+    url: `https://cdn.cum.st/media/${video.storageKey}/original.mp4?response-content-disposition=${encodeURIComponent(disposition)}#${postUrl}`,
+    customNamePrefix: onlyHavenNamePrefix(post, video) || undefined,
+  };
 }
 
-async function resolveTargetUrl(): Promise<string | null> {
+async function resolveTarget(): Promise<MeTubeTarget | null> {
   if (document.location.hostname === "cum.st") {
-    return resolveOnlyHavenUrl();
+    return resolveOnlyHavenTarget();
   }
-  return document.location.href;
+  return { url: document.location.href };
 }
 
 function sendToMeTube() {
@@ -81,8 +146,8 @@ async function makeAsyncRequest() {
     GM_config.open();
     throw new Error("Config not filled out");
   }
-  const url = await resolveTargetUrl();
-  if (!url) {
+  const target = await resolveTarget();
+  if (!target) {
     GM.notification("No video attachment in this post");
     return;
   }
@@ -91,7 +156,11 @@ async function makeAsyncRequest() {
     GM.xmlHttpRequest({
       method: "POST",
       url: `${METUBE_URL}/add`,
-      data: JSON.stringify({ url, quality: "best" }),
+      data: JSON.stringify({
+        url: target.url,
+        quality: "best",
+        custom_name_prefix: target.customNamePrefix,
+      }),
       onload: (response) => {
         try {
           const result = JSON.parse(response.responseText);
