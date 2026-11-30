@@ -1,6 +1,6 @@
 import { GM, GM_registerMenuCommand } from "$";
 
-GM_registerMenuCommand("Send to MeTube", makeAsyncRequest);
+GM_registerMenuCommand("Send to MeTube", sendToMeTube);
 GM_registerMenuCommand("Configure MeTube", () => GM_config.open());
 
 GM_config.init({
@@ -16,18 +16,82 @@ GM_config.init({
 
 let METUBE_URL = "";
 
-function makeAsyncRequest() {
+const ONLYHAVEN_POST_PATH =
+  /^\/creators\/([^/]+)\/([^/]+)\/(post)\/([^/]+)\/?$/;
+
+interface OnlyHavenAttachment {
+  kind: string;
+  bytes: number;
+  storageKey: string;
+  originalFilename: string;
+}
+
+// OnlyHaven serves the file name only through Content-Disposition, which
+// yt-dlp ignores. The post URL goes in the fragment (never sent to the CDN)
+// so the post-download hook can rename the file and tag the Stash scene.
+async function resolveOnlyHavenUrl(): Promise<string | null> {
+  const match = ONLYHAVEN_POST_PATH.exec(document.location.pathname);
+  if (!match) {
+    throw new Error("Not an OnlyHaven post page");
+  }
+  const [, service, creatorId, kind, postId] = match;
+  const response = await fetch(
+    `/api/v1/${service}/user/${creatorId}/${kind}/${postId}`,
+  );
+  if (!response.ok) {
+    throw new Error(`OnlyHaven API returned ${response.status}`);
+  }
+  const post = (await response.json()) as {
+    attachments?: OnlyHavenAttachment[];
+  };
+  const video = (post.attachments ?? [])
+    .filter((attachment) => attachment.kind === "video")
+    .reduce<OnlyHavenAttachment | null>(
+      (biggest, attachment) =>
+        !biggest || attachment.bytes > biggest.bytes ? attachment : biggest,
+      null,
+    );
+  if (!video) {
+    return null;
+  }
+  const disposition = `attachment; filename="${video.originalFilename}"`;
+  const postUrl = `${document.location.origin}/creators/${service}/${creatorId}/${kind}/${postId}`;
+  return `https://cdn.cum.st/media/${video.storageKey}/original.mp4?response-content-disposition=${encodeURIComponent(disposition)}#${postUrl}`;
+}
+
+async function resolveTargetUrl(): Promise<string | null> {
+  if (document.location.hostname === "cum.st") {
+    return resolveOnlyHavenUrl();
+  }
+  return document.location.href;
+}
+
+function sendToMeTube() {
+  makeAsyncRequest().catch((error) => {
+    console.error(error);
+    const reason =
+      error instanceof Error ? error.message : JSON.stringify(error);
+    GM.notification(`Failed to send to MeTube: ${reason}`);
+  });
+}
+
+async function makeAsyncRequest() {
   METUBE_URL = GM_config.get("Host") as string;
   if (!METUBE_URL) {
     GM_config.open();
     throw new Error("Config not filled out");
+  }
+  const url = await resolveTargetUrl();
+  if (!url) {
+    GM.notification("No video attachment in this post");
+    return;
   }
   return new Promise((resolve, reject) => {
     console.log(`Sending POST request to ${METUBE_URL}`);
     GM.xmlHttpRequest({
       method: "POST",
       url: `${METUBE_URL}/add`,
-      data: JSON.stringify({ url: document.location.href, quality: "best" }),
+      data: JSON.stringify({ url, quality: "best" }),
       onload: (response) => {
         try {
           const result = JSON.parse(response.responseText);
@@ -108,7 +172,7 @@ function createFloatingUploadButton() {
   });
 
   // Add click handler
-  button.addEventListener("click", makeAsyncRequest);
+  button.addEventListener("click", sendToMeTube);
 
   // Append to body
   document.body.appendChild(button);

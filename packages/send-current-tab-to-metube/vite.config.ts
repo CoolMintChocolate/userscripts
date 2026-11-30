@@ -23,6 +23,9 @@ export default defineConfig({
           "https://xhamster.com/videos/*",
           "https://www.xvideos.com/video*",
           "https://www.youporn.com/watch/*",
+          // OnlyHaven navigates client-side, so match the whole site and
+          // check for a post page on click.
+          "https://cum.st/*",
         ],
         require: ["https://openuserjs.org/src/libs/sizzle/GM_config.js"],
         grant: ["GM.setValue", "GM.getValue"],
