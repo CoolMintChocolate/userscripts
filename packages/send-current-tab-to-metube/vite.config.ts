@@ -23,6 +23,7 @@ export default defineConfig({
           "https://xhamster.com/videos/*",
           "https://www.xvideos.com/video*",
           "https://www.youporn.com/watch/*",
+          "https://cum.st/creators/*/*/post/*",
         ],
         require: ["https://openuserjs.org/src/libs/sizzle/GM_config.js"],
         grant: ["GM.setValue", "GM.getValue"],
